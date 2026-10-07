@@ -4,6 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const { loadConfig, alertConfig, isLow, notifyResults } = require('./alerts');
 
 const PROVIDER = String(process.env.LLM_RUNWAY_PROVIDER || 'all').toLowerCase();
 const CODEX_URL = 'https://chatgpt.com/codex/cloud/settings/analytics';
@@ -285,16 +286,16 @@ function meter(remaining, resetsAt = null) {
   return { remaining: Math.max(0, Math.min(100, value)), resetsAt: Number.isFinite(reset) && reset > 0 ? Math.round(reset) : null };
 }
 
-function pct(m) {
-  return m ? `${Math.round(m.remaining)}%` : 'n/a';
+function pct(m, window = '', alerts) {
+  return m ? `${isLow(m, window, alerts) ? '⚡' : ''}${Math.round(m.remaining)}%` : 'n/a';
 }
 
-function formatBalance({ weekly }) {
-  return `week: ${pct(weekly)}`;
+function formatBalance({ weekly }, alerts) {
+  return `week: ${pct(weekly, 'week', alerts)}`;
 }
 
-function formatZaiBalance({ fiveHour, weekly }) {
-  return `5h: ${pct(fiveHour)} | week: ${pct(weekly)}`;
+function formatZaiBalance({ fiveHour, weekly }, alerts) {
+  return `5h: ${pct(fiveHour, '5h', alerts)} | week: ${pct(weekly, 'week', alerts)}`;
 }
 
 function zaiApiKey() {
@@ -435,10 +436,10 @@ async function fetchClaudeBalance() {
   }
 }
 
-function formatClaudeBalance({ fiveHour, weekly, opus, sonnet }) {
-  const parts = [`5h: ${pct(fiveHour)}`, `week: ${pct(weekly)}`];
-  if (opus) parts.push(`opus week: ${pct(opus)}`);
-  if (sonnet) parts.push(`sonnet week: ${pct(sonnet)}`);
+function formatClaudeBalance({ fiveHour, weekly, opus, sonnet }, alerts) {
+  const parts = [`5h: ${pct(fiveHour, '5h', alerts)}`, `week: ${pct(weekly, 'week', alerts)}`];
+  if (opus) parts.push(`opus week: ${pct(opus, 'opus_week', alerts)}`);
+  if (sonnet) parts.push(`sonnet week: ${pct(sonnet, 'sonnet_week', alerts)}`);
   return parts.join(' | ');
 }
 
@@ -635,25 +636,25 @@ const PROVIDERS = {
     label: 'C',
     fetch: fetchCodexBalance,
     format: formatBalance,
-    compact: ({ weekly }) => pct(weekly),
+    compact: ({ weekly }, alerts) => pct(weekly, 'week', alerts),
   },
   zai: {
     label: 'Z',
     fetch: fetchZaiBalance,
     format: formatZaiBalance,
-    compact: ({ fiveHour, weekly }) => `${pct(fiveHour)}/${pct(weekly)}`,
+    compact: ({ fiveHour, weekly }, alerts) => `${pct(fiveHour, '5h', alerts)}/${pct(weekly, 'week', alerts)}`,
   },
   opencode: {
     label: 'O',
     fetch: fetchOpencodeBalance,
-    format: ({ fiveHour, weekly, monthly }) => `5h: ${pct(fiveHour)} | week: ${pct(weekly)} | month: ${pct(monthly)}`,
-    compact: ({ fiveHour, weekly, monthly }) => `${pct(fiveHour)}/${pct(weekly)}/${pct(monthly)}`,
+    format: ({ fiveHour, weekly, monthly }, alerts) => `5h: ${pct(fiveHour, '5h', alerts)} | week: ${pct(weekly, 'week', alerts)} | month: ${pct(monthly, 'month', alerts)}`,
+    compact: ({ fiveHour, weekly, monthly }, alerts) => `${pct(fiveHour, '5h', alerts)}/${pct(weekly, 'week', alerts)}/${pct(monthly, 'month', alerts)}`,
   },
   claude: {
     label: 'CC',
     fetch: fetchClaudeBalance,
     format: formatClaudeBalance,
-    compact: ({ fiveHour, weekly }) => `${pct(fiveHour)}/${pct(weekly)}`,
+    compact: ({ fiveHour, weekly }, alerts) => `${pct(fiveHour, '5h', alerts)}/${pct(weekly, 'week', alerts)}`,
   },
 };
 
@@ -948,22 +949,24 @@ function selectedProviders() {
 }
 
 // Compact one-liner; a failing provider prints "?" (reason on stderr) instead of hiding the others.
-async function runCombined(names) {
+async function runCombined(names, alerts) {
   const results = await Promise.allSettled(names.map((name) => PROVIDERS[name].fetch()));
   const parts = results.map((result, index) => {
     const provider = PROVIDERS[names[index]];
-    if (result.status === 'fulfilled') return `${provider.label} ${provider.compact(result.value)}`;
+    if (result.status === 'fulfilled') return `${provider.label} ${provider.compact(result.value, alerts)}`;
     console.error(`llm-runway: ${names[index]}: ${result.reason?.message || result.reason}`);
     return `${provider.label} ?`;
   });
   console.log(parts.join(' | '));
-  recordHistory(results.flatMap((result, index) => (result.status === 'fulfilled' ? [{ name: names[index], value: result.value }] : [])));
+  const successful = results.flatMap((result, index) => (result.status === 'fulfilled' ? [{ name: names[index], value: result.value }] : []));
+  recordHistory(successful);
+  notifyResults(successful, alerts, openHistory);
   if (results.every((result) => result.status === 'rejected')) process.exitCode = 1;
 }
 
 async function main() {
   if (process.argv.includes('--help') || process.argv.includes('-h')) {
-    console.log('Usage: llm-runway.js [--stats | --graph | --list-profiles] [--provider <name>[,<name>...]]');
+    console.log('Usage: llm-runway.js [--stats | --graph | --list-profiles] [--provider <name>[,<name>...]] [--notify]');
     console.log('');
     console.log('Providers (--provider or LLM_RUNWAY_PROVIDER, default all):');
     console.log('  codex     Weekly Codex limit via headless Firefox (ChatGPT login required).');
@@ -979,6 +982,12 @@ async function main() {
     console.log('(LLM_RUNWAY_HISTORY_DB to move it, LLM_RUNWAY_HISTORY=0 to turn it off).');
     console.log('--stats prints burn rates and run-out projections from that history;');
     console.log('--graph opens an interactive terminal chart of it.');
+    console.log('');
+    console.log('--notify (or LLM_RUNWAY_NOTIFY=1) enables notify-send alerts and ⚡ low-quota markers.');
+    console.log('Config: $XDG_CONFIG_HOME/llm-runway/config.json (default ~/.config/llm-runway/config.json).');
+    console.log('LLM_RUNWAY_CONFIG selects another JSON file; environment variables override file settings.');
+    console.log('Remaining thresholds: LLM_RUNWAY_ALERT_5H=20, LLM_RUNWAY_ALERT_WEEK=15, LLM_RUNWAY_ALERT_MONTH=10.');
+    console.log('LLM_RUNWAY_ALERT_REPEAT_SECONDS=3600 repeats while low; 0 alerts once until recovery/reset.');
     return;
   }
   const { names, combined } = selectedProviders();
@@ -996,14 +1005,16 @@ async function main() {
     listProfiles();
     return;
   }
+  const alerts = alertConfig(process.env, process.argv, loadConfig());
   if (combined) {
-    await runCombined(names);
+    await runCombined(names, alerts);
     return;
   }
   const provider = PROVIDERS[names[0]];
   const value = await provider.fetch();
-  console.log(provider.format(value));
+  console.log(provider.format(value, alerts));
   recordHistory([{ name: names[0], value }]);
+  notifyResults([{ name: names[0], value }], alerts, openHistory);
 }
 
 module.exports = { analyzeMeter, project, projectionRate, meterStats, loadHistory, selectedProviders, formatDuration, formatTime, formatDay, HOUR, DAY };

@@ -110,6 +110,68 @@ The codex and opencode providers perform a live headless Firefox refresh each in
 
 If the account does not currently have a weekly usage window, its value is printed as `n/a`.
 
+### Low-quota notifications
+
+Save persistent notification settings in `~/.config/llm-runway/config.json`
+(or `$XDG_CONFIG_HOME/llm-runway/config.json`):
+
+```json
+{
+  "notifications": {
+    "enabled": true,
+    "thresholds": { "5h": 20, "week": 15, "month": 10 },
+    "repeatSeconds": 1800
+  }
+}
+```
+
+With this file, your usual `./llm-runway.js` command enables alerts and markers.
+`LLM_RUNWAY_CONFIG=/path/to/config.json` selects another file. A missing default
+file uses the defaults below; an invalid file or missing explicitly selected
+file reports an error. This file currently configures notifications; provider
+and credential settings continue to use the existing environment variables.
+
+Environment variables override the file. `LLM_RUNWAY_NOTIFY=0` disables configured
+alerts; `--notify` explicitly enables them even with that override.
+You can also enable desktop notifications with `--notify` or `LLM_RUNWAY_NOTIFY=1`.
+Install `notify-send` (on Debian/Ubuntu: `libnotify-bin`) and run the script in
+your desktop session, where it can reach the notification service.
+
+```sh
+LLM_RUNWAY_ALERT_5H=20 \
+LLM_RUNWAY_ALERT_WEEK=15 \
+LLM_RUNWAY_ALERT_MONTH=10 \
+LLM_RUNWAY_ALERT_REPEAT_SECONDS=1800 \
+  ./llm-runway.js --notify
+```
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `LLM_RUNWAY_NOTIFY` | off | `1` enables notifications and low-quota markers; `--notify` also enables them |
+| `LLM_RUNWAY_ALERT_5H` | `20` | Alert below this remaining percentage for any 5-hour quota |
+| `LLM_RUNWAY_ALERT_WEEK` | `15` | Alert below this remaining percentage for any weekly quota, including Claude's Opus/Sonnet quotas |
+| `LLM_RUNWAY_ALERT_MONTH` | `10` | Alert below this remaining percentage for any monthly quota |
+| `LLM_RUNWAY_ALERT_REPEAT_SECONDS` | `3600` | Minimum time between notifications for the same provider and quota; `0` means once until recovery or a new quota cycle |
+
+Thresholds accept numbers from 0 to 100; `0` disables alerts for that window.
+Alerts trigger **strictly below** the threshold, using the unrounded reading.
+Each low percentage gets a `⚡` marker in live output, including Polybar:
+
+```text
+C ⚡14% | Z ⚡19%/80% | O 90%/50%/⚡9% | CC 70%/⚡12%
+```
+
+Every successful live poll checks the quotas. Notifications repeat on the next
+poll after the interval has elapsed, so keep polling as usual. Recovery to or
+above the threshold re-arms an alert; a detected new quota cycle or a changed
+threshold also allows a fresh notification. Repeat timing is independent for
+each provider and quota. Missing or failed readings do not re-arm alerts.
+
+Alert state is stored in a separate table in `LLM_RUNWAY_HISTORY_DB`, even with
+`LLM_RUNWAY_HISTORY=0`. Concurrent polls sharing that database suppress duplicate
+notifications. Notification failures go to stderr and are retried on the next
+poll; the low-quota marker still appears. `--stats` and `--graph` do not send alerts.
+
 ## Usage History
 
 Every run appends what it fetched to a SQLite database, so a status bar polling all day builds up a record of how fast each limit is used:
@@ -205,6 +267,15 @@ interval = 600
 Polybar resolves `node` from its own `PATH`, which usually doesn't include nvm. If the `node` it finds is older than 22.13, point `exec` at a newer one, e.g. `exec = ~/.nvm/versions/node/v24.21.0/bin/node /path/to/llm-runway/llm-runway.js`.
 
 Then add `llm-runway` to your Polybar module list. The default `all` provider prints a compact one-liner (`C` codex week, `Z` z.ai 5h/week, `O` OpenCode Go 5h/week/month, `CC` Claude Code 5h/week) that fits a single polybar module. Use `exec = /path/to/llm-runway/llm-runway.js --provider claude,codex` to show only the providers you use.
+
+With the JSON configuration above, the existing Polybar `exec` line needs no
+extra flags. To configure via environment variables instead:
+
+```ini
+exec = env LLM_RUNWAY_ALERT_5H=20 LLM_RUNWAY_ALERT_WEEK=15 LLM_RUNWAY_ALERT_MONTH=10 LLM_RUNWAY_ALERT_REPEAT_SECONDS=1800 /path/to/llm-runway/llm-runway.js --notify
+```
+
+Your Polybar font configuration needs a font containing the `⚡` glyph.
 
 ## i3status Example
 

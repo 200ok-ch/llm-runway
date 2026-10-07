@@ -8,7 +8,8 @@
     "llm-runway": "./llm-runway.js"
   },
   "scripts": {
-    "check": "node --check llm-runway.js && node --check graph.mjs"
+    "check": "node --check llm-runway.js && node --check graph.mjs && node --check alerts.js",
+    "test": "node --test alerts.test.js"
   },
   "engines": {
     "node": ">=22.13"
