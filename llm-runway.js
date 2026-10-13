@@ -27,6 +27,11 @@ const HISTORY_DEDUPE_SECONDS = 60;
 
 const PROFILE_HELP = 'Set FIREFOX_PROFILE_DIR to a Firefox profile that is signed in to ChatGPT.';
 
+// Polybar shows stderr in the bar, so diagnostics only go out when stderr is a terminal.
+function warn(message) {
+  if (process.stderr.isTTY) console.error(`llm-runway: ${message}`);
+}
+
 function loadPlaywright() {
   const candidates = [
     { id: 'playwright', source: 'package' },
@@ -716,7 +721,7 @@ function recordHistory(results) {
     db.exec('COMMIT');
   } catch (error) {
     // close() below rolls back an unfinished transaction.
-    console.error(`llm-runway: history: ${error.message}`);
+    warn(`history: ${error.message}`);
   } finally {
     db?.close();
   }
@@ -947,14 +952,13 @@ function selectedProviders() {
   return { names: [...new Set(expanded)], combined: names.length > 1 || names.includes('all') };
 }
 
-// Compact one-liner; a failing provider prints "n/a" instead of hiding the others. Polybar shows
-// stderr in the bar, so the reason only goes to stderr in a terminal.
+// Compact one-liner; a failing provider prints "n/a" instead of hiding the others.
 async function runCombined(names) {
   const results = await Promise.allSettled(names.map((name) => PROVIDERS[name].fetch()));
   const parts = results.map((result, index) => {
     const provider = PROVIDERS[names[index]];
     if (result.status === 'fulfilled') return `${provider.label} ${provider.compact(result.value)}`;
-    if (process.stderr.isTTY) console.error(`llm-runway: ${names[index]}: ${result.reason?.message || result.reason}`);
+    warn(`${names[index]}: ${result.reason?.message || result.reason}`);
     return `${provider.label} n/a`;
   });
   console.log(parts.join(' | '));
@@ -1011,7 +1015,12 @@ module.exports = { analyzeMeter, project, projectionRate, meterStats, loadHistor
 
 if (require.main === module) {
   main().catch((error) => {
-    console.error(`llm-runway: ${error.message}`);
+    if (!process.stderr.isTTY) {
+      // Keep the bar short; run it in a terminal for the reason.
+      console.log('llm-runway n/a');
+      process.exit(0);
+    }
+    warn(error.message);
     process.exit(1);
   });
 }
