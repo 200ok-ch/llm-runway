@@ -109,12 +109,15 @@ test('failed delivery is retried and does not stop another meter notifying', (t)
   const { config, open, send, sent, poll } = fixture(t);
   const errors = [];
   const original = console.error;
+  const { isTTY } = process.stderr;
   console.error = (message) => errors.push(message);
+  process.stderr.isTTY = true;
   try {
     notifyResults([{ name: 'claude', value: { fiveHour: { remaining: 10 }, weekly: { remaining: 10 } } }], config, open,
       (...args) => { if (args[1] === '5h') throw new Error('notifier unavailable'); send(...args); }, 1000);
   } finally {
     console.error = original;
+    process.stderr.isTTY = isTTY;
   }
   assert.match(errors[0], /notifier unavailable/);
   poll(9, 1001);

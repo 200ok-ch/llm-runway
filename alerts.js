@@ -100,12 +100,12 @@ function notifyResults(results, config, openDb, send = sendNotification, now = M
           db.exec('COMMIT');
         } catch (error) {
           db.exec('ROLLBACK');
-          console.error(`llm-runway: notifications: ${name} ${window}: ${error.message}`);
+          if (process.stderr.isTTY) console.error(`llm-runway: notifications: ${name} ${window}: ${error.message}`);
         }
       }
     }
   } catch (error) {
-    console.error(`llm-runway: notifications: ${error.message}`);
+    if (process.stderr.isTTY) console.error(`llm-runway: notifications: ${error.message}`);
   } finally {
     db?.close();
   }
